@@ -580,3 +580,39 @@ class ReplicationAndLocalReadonlyTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class NoMarkerTest(unittest.TestCase):
+    """--no-marker: the cluster check writes no marker object, and says the lag and the write time are unknown instead of reporting a failure."""
+
+    def _run(self, no_marker):
+        import types
+
+        calls = []
+        saved = {k: getattr(sh, k) for k in ("weed_shell", "parse_ec_short", "parse_filers", "parse_cluster_status", "lag_probe", "write_path_problems")}
+        sh.weed_shell = lambda *a, **k: ""
+        sh.parse_ec_short = lambda t: (0, [], 0)
+        sh.parse_filers = lambda t: 7
+        sh.parse_cluster_status = lambda t: (7, 3)
+        sh.lag_probe = lambda *a, **k: calls.append("marker") or (1.5, [], None, 0.2)
+        sh.write_path_problems = lambda *a, **k: []
+        try:
+            state = sh.State()
+            a = types.SimpleNamespace(weed="w", masters="m", bucket="health", cacert=None, expected_nodes=0, no_marker=no_marker)
+            sh.cluster_check(state, a, "k", "s", "own", ["p1"])
+            return calls, state
+        finally:
+            for k, v in saved.items():
+                setattr(sh, k, v)
+
+    def test_default_writes_the_marker(self):
+        calls, _ = self._run(False)
+        self.assertEqual(calls, ["marker"])
+
+    def test_no_marker_writes_nothing_and_reports_unknown(self):
+        calls, state = self._run(True)
+        self.assertEqual(calls, [])
+        d = state.dump() if hasattr(state, "dump") else vars(state)
+        flat = str(d)
+        self.assertIn("write_probe_s", flat)
+        self.assertNotIn("1.5", flat)

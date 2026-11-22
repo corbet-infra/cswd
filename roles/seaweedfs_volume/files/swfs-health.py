@@ -964,7 +964,10 @@ def cluster_check(state, a, access, secret, own, peers):
     cluster_fields = dict(ec_volumes=None, ec_volumes_short=None, ec_short_ids=None, filers_in_ring=None, topology_nodes=None, writable_volumes=None, raft_peers=None,
                           cluster_volumes_readonly=None, cluster_volumes_readonly_abnormal=None, volume_size_limit_mb=None, volumes_under_replicated=None, volumes_over_replicated=None)
     try:
-        lag, missing, busy, put_s = lag_probe(own, peers, a.bucket, access, secret, a.cacert)
+        if getattr(a, "no_marker", False):  # no marker object is written (the cluster has no bucket for it): the lag and the write time stay unknown, the topology checks stay
+            lag, missing, busy, put_s = None, [], None, None
+        else:
+            lag, missing, busy, put_s = lag_probe(own, peers, a.bucket, access, secret, a.cacert)
         if leader is not False:
             vl = weed_shell(a.weed, a.masters, ["volume.list"])
             n_short, ids, n_ec = parse_ec_short(vl)
@@ -1027,6 +1030,7 @@ def main():
     p.add_argument("--own-s3")
     p.add_argument("--peer-s3", default="")
     p.add_argument("--bucket", default="health")
+    p.add_argument("--no-marker", action="store_true", help="do not write the marker object (no bucket for it): filer lag and the write time are reported as unknown")
     p.add_argument("--expected-nodes", type=int, default=0, help="data nodes the leader must see (default: the number of S3 gateways in --peer-s3)")
     p.add_argument("--cacert")
     p.add_argument("--tls-cert", help="serve HTTPS with this certificate and REQUIRE a client certificate signed by --cacert (anonymous requests fail)")

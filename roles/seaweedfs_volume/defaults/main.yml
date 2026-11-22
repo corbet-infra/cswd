@@ -115,6 +115,7 @@ seaweed_health_enable: false
 seaweed_health_port: 0
 seaweed_health_cluster: false
 seaweed_health_peer_s3: ""      # comma separated https://host:port of every filer's S3 gateway
+seaweed_health_marker: true     # false: no marker object is written (no bucket `health`): filer lag and the write time are unknown
 
 # swfs-maint (box-local EC scrub and cleanup, files/swfs-maint.sh): a systemd user timer on the box, no ssh, no outside driver. One box
 # per night: the group sets seaweed_maint_index (0..boxes-1) and the timer fires on the weekday of that index (index 0 = Tuesday 02:00 ... index 6 = Monday 02:00,

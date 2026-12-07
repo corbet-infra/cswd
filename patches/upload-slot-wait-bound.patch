@@ -1,0 +1,164 @@
+--- a/weed/s3api/s3api_circuit_breaker.go
++++ b/weed/s3api/s3api_circuit_breaker.go
+@@ -7,6 +7,7 @@
+ 	"net/http"
+ 	"sync"
+ 	"sync/atomic"
++	"time"
+ 
+ 	"github.com/gorilla/mux"
+ 	"github.com/seaweedfs/seaweedfs/weed/filer"
+@@ -19,6 +20,19 @@
+ 	"github.com/seaweedfs/seaweedfs/weed/stats"
+ )
+ 
++// uploadSlotWaitBound limits how long a write waits for an upload slot
++// (-concurrentUploadLimitMB / -concurrentFileUploadLimit). An unbounded wait
++// pins one handler, and with it the client's socket, per request for as long
++// as the slots stay busy: a stalled volume server then turns every aborted
++// client PUT into a leaked file descriptor (seaweedfs#12496). It sits below
++// the common 30 s S3 client header timeout, so the client receives a
++// retryable 503 instead of giving up on a request that is still queued.
++var uploadSlotWaitBound = 10 * time.Second
++
++// uploadSlotPoll is how often a waiting write re-checks the slots, its
++// request context and the bound.
++var uploadSlotPoll = 100 * time.Millisecond
++
+ type CircuitBreaker struct {
+ 	sync.RWMutex
+ 	Enabled     bool
+@@ -116,16 +130,36 @@
+ 			inFlightDataSize := atomic.LoadInt64(&cb.s3a.inFlightDataSize)
+ 			inFlightUploads := atomic.LoadInt64(&cb.s3a.inFlightUploads)
+ 
+-			// Wait if either data size limit or file count limit is exceeded
++			// Wait if either data size limit or file count limit is exceeded,
++			// but never longer than uploadSlotWaitBound and never after the
++			// client has gone away.
++			waitStart := time.Time{}
+ 			for (cb.s3a.option.ConcurrentUploadLimit != 0 && inFlightDataSize > cb.s3a.option.ConcurrentUploadLimit) ||
+ 				(cb.s3a.option.ConcurrentFileUploadLimit != 0 && inFlightUploads >= cb.s3a.option.ConcurrentFileUploadLimit) {
++				if waitStart.IsZero() {
++					waitStart = time.Now()
++				} else if time.Since(waitStart) > uploadSlotWaitBound {
++					cb.s3a.inFlightDataLimitCond.L.Unlock()
++					glog.V(1).Infof("no upload slot within %v for %s %s, answering 503", uploadSlotWaitBound, r.Method, r.URL.Path)
++					s3err.WriteErrorResponse(w, r, s3err.ErrServiceUnavailable)
++					return
++				}
+ 				if cb.s3a.option.ConcurrentUploadLimit != 0 && inFlightDataSize > cb.s3a.option.ConcurrentUploadLimit {
+ 					glog.V(4).Infof("wait because inflight data %d > %d", inFlightDataSize, cb.s3a.option.ConcurrentUploadLimit)
+ 				}
+ 				if cb.s3a.option.ConcurrentFileUploadLimit != 0 && inFlightUploads >= cb.s3a.option.ConcurrentFileUploadLimit {
+ 					glog.V(4).Infof("wait because inflight uploads %d >= %d", inFlightUploads, cb.s3a.option.ConcurrentFileUploadLimit)
+ 				}
+-				cb.s3a.inFlightDataLimitCond.Wait()
++				// Poll instead of cond.Wait(): Wait has no timeout and no
++				// context, so a waiter could not notice the bound or the client
++				// leaving while no slot frees.
++				cb.s3a.inFlightDataLimitCond.L.Unlock()
++				select {
++				case <-r.Context().Done():
++					return // the client is gone; there is nobody to answer
++				case <-time.After(uploadSlotPoll):
++				}
++				cb.s3a.inFlightDataLimitCond.L.Lock()
+ 				inFlightDataSize = atomic.LoadInt64(&cb.s3a.inFlightDataSize)
+ 				inFlightUploads = atomic.LoadInt64(&cb.s3a.inFlightUploads)
+ 			}
+--- a/weed/s3api/s3api_circuit_breaker_test.go
++++ b/weed/s3api/s3api_circuit_breaker_test.go
+@@ -1,11 +1,13 @@
+ package s3api
+ 
+ import (
++	"context"
+ 	"net/http"
+ 	"net/http/httptest"
+ 	"sync"
+ 	"sync/atomic"
+ 	"testing"
++	"time"
+ 
+ 	"github.com/seaweedfs/seaweedfs/weed/pb/s3_pb"
+ 	"github.com/seaweedfs/seaweedfs/weed/s3api/s3_constants"
+@@ -203,3 +205,78 @@
+ 		}
+ 	})
+ }
++
++// TestUploadSlotWaitBound: a write that cannot get an upload slot must not wait
++// forever (seaweedfs#12496). It answers 503 after uploadSlotWaitBound, returns
++// at once when its client goes away, and still runs when a slot frees in time.
++func TestUploadSlotWaitBound(t *testing.T) {
++	oldBound, oldPoll := uploadSlotWaitBound, uploadSlotPoll
++	uploadSlotWaitBound, uploadSlotPoll = 200*time.Millisecond, 10*time.Millisecond
++	defer func() { uploadSlotWaitBound, uploadSlotPoll = oldBound, oldPoll }()
++
++	newFull := func() (*CircuitBreaker, *S3ApiServer) {
++		s3a := &S3ApiServer{
++			option:                &S3ApiServerOption{ConcurrentFileUploadLimit: 1},
++			inFlightDataLimitCond: sync.NewCond(new(sync.Mutex)),
++		}
++		atomic.StoreInt64(&s3a.inFlightUploads, 1) // the only slot is busy
++		cb := &CircuitBreaker{counters: make(map[string]*int64), limitations: make(map[string]int64), s3a: s3a}
++		return cb, s3a
++	}
++	writeAction := s3_constants.ACTION_WRITE
++
++	t.Run("bounded wait answers 503", func(t *testing.T) {
++		cb, s3a := newFull()
++		ran := false
++		h, _ := cb.Limit(func(w http.ResponseWriter, r *http.Request) { ran = true }, writeAction)
++		rec := httptest.NewRecorder()
++		start := time.Now()
++		h(rec, httptest.NewRequest(http.MethodPut, "/bucket/object", nil))
++		if ran {
++			t.Fatal("the handler must not run without a slot")
++		}
++		if rec.Code != http.StatusServiceUnavailable {
++			t.Fatalf("expected 503, got %d", rec.Code)
++		}
++		if d := time.Since(start); d < uploadSlotWaitBound || d > 20*uploadSlotWaitBound {
++			t.Fatalf("expected to give up after about %v, took %v", uploadSlotWaitBound, d)
++		}
++		if n := atomic.LoadInt64(&s3a.inFlightUploads); n != 1 {
++			t.Fatalf("a rejected request must not change the in-flight count, got %d", n)
++		}
++	})
++
++	t.Run("a cancelled client stops the wait", func(t *testing.T) {
++		cb, _ := newFull()
++		ran := false
++		h, _ := cb.Limit(func(w http.ResponseWriter, r *http.Request) { ran = true }, writeAction)
++		ctx, cancel := context.WithCancel(context.Background())
++		cancel()
++		start := time.Now()
++		h(httptest.NewRecorder(), httptest.NewRequest(http.MethodPut, "/bucket/object", nil).WithContext(ctx))
++		if ran {
++			t.Fatal("the handler must not run for a cancelled request")
++		}
++		if d := time.Since(start); d >= uploadSlotWaitBound {
++			t.Fatalf("a cancelled request must return before the bound, took %v", d)
++		}
++	})
++
++	t.Run("a slot freed in time lets the write run", func(t *testing.T) {
++		cb, s3a := newFull()
++		ran := false
++		h, _ := cb.Limit(func(w http.ResponseWriter, r *http.Request) { ran = true }, writeAction)
++		go func() {
++			time.Sleep(uploadSlotWaitBound / 4)
++			atomic.StoreInt64(&s3a.inFlightUploads, 0)
++		}()
++		rec := httptest.NewRecorder()
++		h(rec, httptest.NewRequest(http.MethodPut, "/bucket/object", nil))
++		if !ran {
++			t.Fatalf("the handler should run once a slot frees, got %d", rec.Code)
++		}
++		if n := atomic.LoadInt64(&s3a.inFlightUploads); n != 0 {
++			t.Fatalf("the in-flight count must return to 0 after the write, got %d", n)
++		}
++	})
++}

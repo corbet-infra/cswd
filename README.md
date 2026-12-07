@@ -67,3 +67,14 @@ ansible-playbook corbet.cswd.seaweedfs_volume -e target=box01 -e seaweedfs_volum
 ## License
 
 LGPL-3.0-or-later (`LICENSE`, plus the GPL-3.0 it refers to in `COPYING`).
+
+## Patches and tools
+
+* `patches/` - the two patches the SeaweedFS build of this collection carries on top of an upstream tag
+  (`upload-slot-wait-bound.patch`: bounded S3 upload-slot wait, upstream issue seaweedfs/seaweedfs#12496;
+  `volume-heartbeat-liveness.patch`: a volume server probes its heartbeat peer and drops a silent master). `patches/rig/` is
+  the test rig (a hook patch that makes a master alive-but-silent, `rig.sh`, `rigcheck.py`); the hook is never part of a
+  production build. The Nix derivation that applies them lives in the nix-level repository (`nixs3-corbet-ch`).
+* `tools/swfs-tool/` - Rust crate: rolling apply of the volume playbook with a health gate, `verify-identities`, and `verify-s3`
+  (judges any S3 gateway by outcome). Inputs are a `catalog/cld.toml` and an `ansible/` tree in the caller's repository; none are
+  shipped here. Build with `cargo build --release` inside the crate; the Cargo.lock comes from the caller's workspace.

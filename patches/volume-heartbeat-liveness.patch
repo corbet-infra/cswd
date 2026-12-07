@@ -1,0 +1,370 @@
+--- a/weed/server/volume_grpc_client_to_master.go
++++ b/weed/server/volume_grpc_client_to_master.go
+@@ -103,8 +103,11 @@
+ func (vs *VolumeServer) checkWithMaster() (err error) {
+ 	for {
+ 		for _, master := range vs.SeedMasterNodes {
+-			err = operation.WithMasterServerClient(context.Background(), false, master, vs.grpcDialOption, func(masterClient master_pb.SeaweedClient) error {
+-				resp, err := masterClient.GetMasterConfiguration(context.Background(), &master_pb.GetMasterConfigurationRequest{})
++			// bounded: a master that accepts the call and never answers must not stop the volume server from starting
++			// (it runs before the store and the heartbeat exist), see volume_grpc_master_liveness.go
++			seedCtx, seedCancel := context.WithTimeout(context.Background(), masterLivenessTimeout)
++			err = operation.WithMasterServerClient(seedCtx, false, master, vs.grpcDialOption, func(masterClient master_pb.SeaweedClient) error {
++				resp, err := masterClient.GetMasterConfiguration(seedCtx, &master_pb.GetMasterConfigurationRequest{})
+ 				if err != nil {
+ 					return fmt.Errorf("get master %s configuration: %v", master, err)
+ 				}
+@@ -112,6 +115,7 @@
+ 				backend.LoadFromPbStorageBackends(resp.StorageBackends)
+ 				return nil
+ 			})
++			seedCancel()
+ 			if err == nil {
+ 				return
+ 			} else {
+@@ -202,6 +206,18 @@
+ 	}
+ 	glog.V(0).Infof("Heartbeat to: %v", masterAddress)
+ 
++	// A master whose handlers are stuck keeps this stream open (see volume_grpc_master_liveness.go):
++	// give up on it when it answers none of the probes, so the loop moves on to the leader.
++	go watchMasterLiveness(ctx, sleepInterval, masterLivenessTimeout, masterLivenessFailures,
++		func(probeCtx context.Context) error {
++			_, err := client.GetMasterConfiguration(probeCtx, &master_pb.GetMasterConfigurationRequest{})
++			return err
++		},
++		func(consecutive int, last error) {
++			glog.V(0).Infof("master %s answered none of %d liveness probes in a row (%v): dropping its heartbeat stream", masterAddress, consecutive, last)
++			cancel()
++		})
++
+ 	doneChan := make(chan error, 1)
+ 	// The receiver asks for a fresh heartbeat here rather than sending it,
+ 	// since a gRPC stream allows only one sender at a time.
+--- a/weed/server/filer_server.go
++++ b/weed/server/filer_server.go
+@@ -422,14 +422,17 @@
+ 	for !isConnected {
+ 		fs.option.Masters.RefreshBySrvIfAvailable()
+ 		for _, master := range fs.option.Masters.GetInstances() {
+-			readErr := operation.WithMasterServerClient(context.Background(), false, master, fs.grpcDialOption, func(masterClient master_pb.SeaweedClient) error {
+-				resp, err := masterClient.GetMasterConfiguration(context.Background(), &master_pb.GetMasterConfigurationRequest{})
++			// bounded, as the volume server's: a master that never answers must not keep the filer from starting
++			seedCtx, seedCancel := context.WithTimeout(context.Background(), masterLivenessTimeout)
++			readErr := operation.WithMasterServerClient(seedCtx, false, master, fs.grpcDialOption, func(masterClient master_pb.SeaweedClient) error {
++				resp, err := masterClient.GetMasterConfiguration(seedCtx, &master_pb.GetMasterConfigurationRequest{})
+ 				if err != nil {
+ 					return fmt.Errorf("get master %s configuration: %v", master, err)
+ 				}
+ 				fs.metricsAddress, fs.metricsIntervalSec = resp.MetricsAddress, int(resp.MetricsIntervalSeconds)
+ 				return nil
+ 			})
++			seedCancel()
+ 			if readErr == nil {
+ 				isConnected = true
+ 			} else {
+--- /dev/null
++++ b/weed/server/volume_grpc_master_liveness.go
+@@ -0,0 +1,79 @@
++package weed_server
++
++import (
++	"context"
++	"errors"
++	"time"
++
++	"google.golang.org/grpc/codes"
++	"google.golang.org/grpc/status"
++)
++
++// A volume server keeps one heartbeat stream to one master. A follower names the
++// raft leader in its first reply and the volume server then moves, but nothing
++// bounds how long the stream may stay silent. gRPC keepalive does not help: it is
++// answered by the peer's transport, which keeps running while the master's own
++// handlers are stuck behind their raft-state lock, and the volume server's Send
++// only blocks once a flow-control window is full. A master in that state (alive,
++// accepting connections and pings, answering nothing) kept every volume server of
++// a seven-box cluster on its stream for ten hours while the real leader saw no
++// data node and no writable volume.
++//
++// The watcher probes that master with GetMasterConfiguration, which needs the same
++// raft lookup (IsLeader / MaybeLeader) as the heartbeat handler and the status
++// endpoint. A master that does not answer within masterLivenessTimeout
++// masterLivenessFailures times in a row is given up on; the caller then drops the
++// stream and the heartbeat loop moves on to the next master and, through a
++// follower's reply, to the leader. Only a missing answer counts: a master that
++// answers with an error is alive, and a broken connection ends the stream by
++// itself.
++//
++// The same holds at start-up: checkWithMaster of the volume server and of the
++// filer asked the masters one by one with a context that never ends, so a hung
++// master listed before a healthy one kept the process from starting at all
++// (the volume server's runs before its store and its heartbeat exist). Each ask
++// is now bounded by masterLivenessTimeout.
++var (
++	masterLivenessTimeout  = 10 * time.Second
++	masterLivenessFailures = 6
++)
++
++// watchMasterLiveness calls probe every interval until ctx ends. After failures
++// consecutive probes that exceeded timeout it calls onDead once and returns.
++func watchMasterLiveness(ctx context.Context, interval, timeout time.Duration, failures int,
++	probe func(context.Context) error, onDead func(consecutive int, last error)) {
++	ticker := time.NewTicker(interval)
++	defer ticker.Stop()
++	consecutive := 0
++	for {
++		select {
++		case <-ctx.Done():
++			return
++		case <-ticker.C:
++		}
++		probeCtx, cancel := context.WithTimeout(ctx, timeout)
++		err := probe(probeCtx)
++		cancel()
++		if ctx.Err() != nil {
++			return
++		}
++		if err == nil || !isNoAnswer(err) {
++			consecutive = 0
++			continue
++		}
++		consecutive++
++		if consecutive >= failures {
++			onDead(consecutive, err)
++			return
++		}
++	}
++}
++
++// isNoAnswer reports whether err means the peer did not answer in time, as opposed
++// to answering with an error or being unreachable.
++func isNoAnswer(err error) bool {
++	if errors.Is(err, context.DeadlineExceeded) {
++		return true
++	}
++	return status.Code(err) == codes.DeadlineExceeded
++}
+--- /dev/null
++++ b/weed/server/volume_grpc_master_liveness_test.go
+@@ -0,0 +1,220 @@
++package weed_server
++
++import (
++	"context"
++	"errors"
++	"net"
++	"sync/atomic"
++	"testing"
++	"time"
++
++	"github.com/seaweedfs/seaweedfs/weed/pb"
++	"github.com/seaweedfs/seaweedfs/weed/pb/master_pb"
++	"google.golang.org/grpc"
++	"google.golang.org/grpc/codes"
++	"google.golang.org/grpc/credentials/insecure"
++	"google.golang.org/grpc/status"
++)
++
++// hungProbe is a master that never answers: the probe returns only when its deadline passes.
++func hungProbe(ctx context.Context) error {
++	<-ctx.Done()
++	return ctx.Err()
++}
++
++func TestWatchMasterLivenessGivesUpOnSilentMaster(t *testing.T) {
++	ctx, cancel := context.WithCancel(context.Background())
++	defer cancel()
++	var dead atomic.Int32
++	done := make(chan struct{})
++	go func() {
++		watchMasterLiveness(ctx, 5*time.Millisecond, 10*time.Millisecond, 3, hungProbe,
++			func(n int, last error) {
++				if n != 3 || !isNoAnswer(last) {
++					t.Errorf("onDead(%d, %v), want 3 consecutive timeouts", n, last)
++				}
++				dead.Add(1)
++			})
++		close(done)
++	}()
++	select {
++	case <-done:
++	case <-time.After(2 * time.Second):
++		t.Fatal("watcher did not give up on a master that never answers")
++	}
++	if dead.Load() != 1 {
++		t.Fatalf("onDead called %d times, want 1", dead.Load())
++	}
++}
++
++func TestWatchMasterLivenessKeepsAnsweringMaster(t *testing.T) {
++	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
++	defer cancel()
++	var dead atomic.Int32
++	watchMasterLiveness(ctx, 5*time.Millisecond, 10*time.Millisecond, 3,
++		func(context.Context) error { return nil },
++		func(int, error) { dead.Add(1) })
++	if dead.Load() != 0 {
++		t.Fatal("watcher gave up on a master that answers every probe")
++	}
++}
++
++func TestWatchMasterLivenessCountsConsecutiveSilenceOnly(t *testing.T) {
++	// two silent probes, one answer, two silent probes, one answer, ...: never three in a row
++	ctx, cancel := context.WithTimeout(context.Background(), 400*time.Millisecond)
++	defer cancel()
++	var calls atomic.Int32
++	var dead atomic.Int32
++	watchMasterLiveness(ctx, 5*time.Millisecond, 10*time.Millisecond, 3,
++		func(c context.Context) error {
++			if calls.Add(1)%3 == 0 {
++				return nil
++			}
++			return hungProbe(c)
++		},
++		func(int, error) { dead.Add(1) })
++	if dead.Load() != 0 {
++		t.Fatal("an answer must reset the count of silent probes")
++	}
++	if calls.Load() < 6 {
++		t.Fatalf("only %d probes ran", calls.Load())
++	}
++}
++
++func TestWatchMasterLivenessAnErrorReplyIsNotSilence(t *testing.T) {
++	// a master that answers with an error is alive; a broken connection ends the stream on its own
++	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
++	defer cancel()
++	var dead atomic.Int32
++	watchMasterLiveness(ctx, 5*time.Millisecond, 10*time.Millisecond, 2,
++		func(context.Context) error { return status.Error(codes.Unavailable, "connection refused") },
++		func(int, error) { dead.Add(1) })
++	if dead.Load() != 0 {
++		t.Fatal("an error reply was counted as silence")
++	}
++	if !isNoAnswer(status.Error(codes.DeadlineExceeded, "x")) || !isNoAnswer(context.DeadlineExceeded) || isNoAnswer(errors.New("x")) {
++		t.Fatal("isNoAnswer classifies wrongly")
++	}
++}
++
++func TestWatchMasterLivenessStopsWithItsContext(t *testing.T) {
++	ctx, cancel := context.WithCancel(context.Background())
++	done := make(chan struct{})
++	go func() {
++		watchMasterLiveness(ctx, 5*time.Millisecond, time.Minute, 3, hungProbe, func(int, error) { t.Error("onDead after cancel") })
++		close(done)
++	}()
++	time.Sleep(30 * time.Millisecond)
++	cancel()
++	select {
++	case <-done:
++	case <-time.After(time.Second):
++		t.Fatal("watcher outlived its context")
++	}
++}
++
++// TestVolumeServerStartsPastAHungSeedMaster: the start-up check asks the seed masters in order, and the first one accepts the call and never answers.
++func TestVolumeServerStartsPastAHungSeedMaster(t *testing.T) {
++	old := masterLivenessTimeout
++	masterLivenessTimeout = 300 * time.Millisecond
++	defer func() { masterLivenessTimeout = old }()
++
++	release := make(chan struct{})
++	defer close(release)
++	hungAddr := startSilentMaster(t, func(ctx context.Context) { select { case <-release: case <-ctx.Done(): } })
++	liveAddr := startSilentMaster(t, nil)
++
++	vs := &VolumeServer{
++		SeedMasterNodes: []pb.ServerAddress{hungAddr, liveAddr},
++		grpcDialOption:  grpc.WithTransportCredentials(insecure.NewCredentials()),
++	}
++	done := make(chan struct{})
++	go func() { vs.checkWithMaster(); close(done) }()
++	select {
++	case <-done:
++	case <-time.After(10 * time.Second):
++		t.Fatal("checkWithMaster never got past the master that does not answer")
++	}
++}
++
++type silentMaster struct {
++	master_pb.UnimplementedSeaweedServer
++	hold func(ctx context.Context)
++}
++
++// SendHeartbeat takes the volume server's messages and answers none of them, like a master stuck behind its raft lock.
++func (f *silentMaster) SendHeartbeat(stream master_pb.Seaweed_SendHeartbeatServer) error {
++	if f.hold != nil {
++		f.hold(stream.Context())
++		return stream.Context().Err()
++	}
++	return nil
++}
++
++func (f *silentMaster) GetMasterConfiguration(ctx context.Context, _ *master_pb.GetMasterConfigurationRequest) (*master_pb.GetMasterConfigurationResponse, error) {
++	if f.hold != nil {
++		f.hold(ctx)
++		return nil, ctx.Err()
++	}
++	return &master_pb.GetMasterConfigurationResponse{}, nil
++}
++
++func startSilentMaster(t *testing.T, hold func(ctx context.Context)) pb.ServerAddress {
++	t.Helper()
++	lis, err := net.Listen("tcp", "127.0.0.1:0")
++	if err != nil {
++		t.Fatal(err)
++	}
++	srv := grpc.NewServer()
++	master_pb.RegisterSeaweedServer(srv, &silentMaster{hold: hold})
++	go srv.Serve(lis)
++	t.Cleanup(srv.Stop)
++	grpcPort := lis.Addr().(*net.TCPAddr).Port
++	return pb.NewServerAddress("127.0.0.1", 1, grpcPort) // the http port is never dialled
++}
++
++// TestSilentMasterReleasesItsHeartbeatStream is the cold tier's 2026-11-12 state on a real gRPC connection: the master accepts the
++// heartbeat stream and the probe call and answers neither. Without the watcher, Recv waits for ever (keepalive is answered by the
++// transport); with it, the stream ends with Canceled once the probes have gone unanswered.
++func TestSilentMasterReleasesItsHeartbeatStream(t *testing.T) {
++	release := make(chan struct{})
++	defer close(release)
++	addr := startSilentMaster(t, func(ctx context.Context) { select { case <-release: case <-ctx.Done(): } })
++	conn, err := grpc.NewClient(addr.ToGrpcAddress(), grpc.WithTransportCredentials(insecure.NewCredentials()))
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer conn.Close()
++	client := master_pb.NewSeaweedClient(conn)
++
++	ctx, cancel := context.WithCancel(context.Background())
++	defer cancel()
++	stream, err := client.SendHeartbeat(ctx)
++	if err != nil {
++		t.Fatal(err)
++	}
++	if err := stream.Send(&master_pb.Heartbeat{Ip: "127.0.0.1"}); err != nil {
++		t.Fatal(err)
++	}
++	var gaveUp atomic.Int32
++	go watchMasterLiveness(ctx, 20*time.Millisecond, 100*time.Millisecond, 3,
++		func(probeCtx context.Context) error {
++			_, err := client.GetMasterConfiguration(probeCtx, &master_pb.GetMasterConfigurationRequest{})
++			return err
++		},
++		func(int, error) { gaveUp.Add(1); cancel() })
++
++	recvErr := make(chan error, 1)
++	go func() { _, err := stream.Recv(); recvErr <- err }()
++	select {
++	case err := <-recvErr:
++		if status.Code(err) != codes.Canceled {
++			t.Fatalf("stream ended with %v, want Canceled", err)
++		}
++	case <-time.After(5 * time.Second):
++		t.Fatal("the heartbeat stream to a master that answers nothing was never released")
++	}
++	if gaveUp.Load() != 1 {
++		t.Fatalf("watcher gave up %d times, want 1", gaveUp.Load())
++	}
++}

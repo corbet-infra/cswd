@@ -451,6 +451,12 @@ kept outside the repository.
 - `tools/swfs-tool/` - the Rust crate described above.
 - `docs-draft-seaweedfs-issue.md` - draft description of the filer lock-ring problem.
 
+## Design direction
+
+Design decisions for the system this repository is part of.
+
+- nixs3 deploys S3 gateways and mounts; cvgw, crfs, cswd and cjfs hold the code.
+
 ## License
 
 LGPL-3.0-or-later (`LICENSE`, plus the GPL-3.0 it refers to in `COPYING`).

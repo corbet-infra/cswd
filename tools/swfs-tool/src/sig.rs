@@ -89,10 +89,10 @@ pub fn sign(
 mod tests {
     use super::*;
 
-    // Vector produced by running the old swfs-gate.py sign() with a fixed
+    // Vector from an independent SigV4 implementation (the Python signer this one replaced agrees with it) with a fixed
     // timestamp (20261027T120000Z), AKIDEXAMPLE /
     // wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY, PUT to
-    // 185.148.0.85:2965/health/gate/123-box-0-box-1 with body "gate".
+    // 192.0.2.10:8333/health/gate/123-box-0-box-1 with body "gate".
     #[test]
     fn matches_python_sign_vector() {
         let secret = Secret::new(b"wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY".to_vec());
@@ -100,7 +100,7 @@ mod tests {
             b"AKIDEXAMPLE",
             &secret,
             "PUT",
-            "185.148.0.85:2965",
+            "192.0.2.10:8333",
             "/health/gate/123-box-0-box-1",
             b"gate",
             "20261027T120000Z",
@@ -114,7 +114,7 @@ mod tests {
             h.authorization,
             "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20261027/us-east-1/s3/aws4_request, \
              SignedHeaders=host;x-amz-content-sha256;x-amz-date, \
-             Signature=ba439e96660953771eb3c741fc4148a74b1ceca9fe446265925901479cc8a724"
+             Signature=90a064b67896674d6fdac64ebd00496e55d3b33da2db6108cc227af1c12c67b1"
         );
     }
 

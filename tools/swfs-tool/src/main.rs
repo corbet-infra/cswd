@@ -26,6 +26,7 @@ use time_util::SystemClock;
 #[derive(Parser)]
 #[command(
     name = "swfs-tool",
+    version,
     about = "rolling apply for the cld SeaweedFS cluster"
 )]
 struct Cli {

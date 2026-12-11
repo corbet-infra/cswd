@@ -1,0 +1,30 @@
+schema = 1
+project = "cswd"
+
+[render]
+render_schema = 3
+
+# The swfs-tool crate's tests (fake S3 and a fake runner: no network, no cluster) on every commit.
+[checks.test]
+kind = "commands"
+commands = [["cargo", "test", "--locked", "--manifest-path", "tools/swfs-tool/Cargo.toml"]]
+
+[jobs.verify]
+scheduler = "forgejo"
+runs_on = "linux"
+checks = ["test"]
+workflow = "ci"
+command = ["ccid:run-declared-checks"]
+
+# The release is one static Linux binary (x86_64, musl: swfs-tool) plus SHA256SUMS, built only when a release is dispatched.
+[checks.release-build]
+kind = "commands"
+commands = [["bash", ".ci/release-build.sh"]]
+# never cached: a cached check sees only its declared environment, and the release run hands over CCID_RELEASE_*
+cache = false
+
+[release]
+kind = "binary"
+version = "tools/swfs-tool/Cargo.toml"
+platforms = ["linux-x86_64"]
+build = ["release-build"]

@@ -1,6 +1,10 @@
 <!-- SPDX-License-Identifier: LGPL-3.0-or-later -->
 # corbet.cswd - SeaweedFS on rented Pulsed Media seedboxes
 
+<!-- ccid:security:begin (rendered by ccid render; do not edit by hand) -->
+**Security and dependencies:** watched by Renovate (with OSV vulnerability alerts); an update is merged only when its tests pass. See the [security policy](SECURITY.md).
+<!-- ccid:security:end -->
+
 An Ansible collection that runs [SeaweedFS](https://github.com/seaweedfs/seaweedfs) on rented seedbox accounts (Pulsed Media
 "Storage Box" class: shared Debian VMs, **no root**, one unprivileged user). Nothing runs as root, nothing needs `become`,
 nothing is installed outside the account's home directory. The box basics (inventory, fact sheets, debloat, hardening, TLS
@@ -423,6 +427,13 @@ cd tools/swfs-tool
 cargo build --release
 cargo test
 ```
+
+## Releases
+
+`swfs-tool` is released as one static Linux binary, `swfs-tool-v<version>-x86_64-unknown-linux-musl`, with a `SHA256SUMS`
+file, on the forge's release page. It needs no libraries at run time: download it, compare its checksum, and run it
+(`swfs-tool --version` names the release). A release is built from the tagged commit by `.ci/release-build.sh`, only when
+one is dispatched.
 
 Run `tools/leak-scan.sh [PATTERNS_FILE]` before a push of this public repository. Without a patterns file only the
 built-in checks run (private-key blocks, sops/age material, and `gitleaks` when it is installed); the patterns file is

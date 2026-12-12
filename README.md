@@ -428,6 +428,10 @@ cargo build --release
 cargo test
 ```
 
+Run `tools/leak-scan.sh [PATTERNS_FILE]` before a push of this public repository. Without a patterns file only the
+built-in checks run (private-key blocks, sops/age material, and `gitleaks` when it is installed); the patterns file is
+kept outside the repository.
+
 ## Releases
 
 A release is two files and a `SHA256SUMS` file on the forge's release page, built from the tagged commit by
@@ -441,10 +445,6 @@ A release is two files and a `SHA256SUMS` file on the forge's release page, buil
   the patches in the order they apply; `weed version` names the build (`4.51 153ab668c997-cw2`). The role installs it
   through `seaweed_download_url` and `seaweed_sha256` (the release's `SHA256SUMS` line). The release job runs the tests of
   the patched code before it builds.
-
-Run `tools/leak-scan.sh [PATTERNS_FILE]` before a push of this public repository. Without a patterns file only the
-built-in checks run (private-key blocks, sops/age material, and `gitleaks` when it is installed); the patterns file is
-kept outside the repository.
 
 ## Limits and known issues
 

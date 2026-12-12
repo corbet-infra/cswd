@@ -430,10 +430,17 @@ cargo test
 
 ## Releases
 
-`swfs-tool` is released as one static Linux binary, `swfs-tool-v<version>-x86_64-unknown-linux-musl`, with a `SHA256SUMS`
-file, on the forge's release page. It needs no libraries at run time: download it, compare its checksum, and run it
-(`swfs-tool --version` names the release). A release is built from the tagged commit by `.ci/release-build.sh`, only when
-one is dispatched.
+A release is two files and a `SHA256SUMS` file on the forge's release page, built from the tagged commit by
+`.ci/release-build.sh`, only when one is dispatched:
+
+- `swfs-tool-v<version>-x86_64-unknown-linux-musl`: `swfs-tool` as one static Linux binary. It needs no libraries at run
+  time: download it, compare its checksum, and run it (`swfs-tool --version` names the release).
+- `seaweedfs-cw-<seaweedfs version>-<patch level>-linux-amd64.tar.gz`: SeaweedFS built from the upstream tag with the
+  patches of `patches/`, in the layout of upstream's own `linux_amd64.tar.gz` (`weed`, a static binary, beside `LICENSE` and
+  the patches). `patches/seaweedfs.pin` names the tag, its source archive with the archive's checksum, the patch level and
+  the patches in the order they apply; `weed version` names the build (`4.51 153ab668c997-cw2`). The role installs it
+  through `seaweed_download_url` and `seaweed_sha256` (the release's `SHA256SUMS` line). The release job runs the tests of
+  the patched code before it builds.
 
 Run `tools/leak-scan.sh [PATTERNS_FILE]` before a push of this public repository. Without a patterns file only the
 built-in checks run (private-key blocks, sops/age material, and `gitleaks` when it is installed); the patterns file is
@@ -457,6 +464,7 @@ kept outside the repository.
 - `patches/upload-slot-wait-bound.patch` - bounds the S3 upload-slot wait (upstream issue
   seaweedfs/seaweedfs#12496).
 - `patches/volume-heartbeat-liveness.patch` - a volume server probes its heartbeat peer and drops a silent master.
+- `patches/seaweedfs.pin` - the SeaweedFS tag the patches apply to and how the release builds it.
 - `patches/rig/` - test rig for the second patch: `master-hang-hook.patch` makes a master alive-but-silent, and
   `rig.sh` / `rigcheck.py` run the comparison. The hook is never part of a production build.
 - `tools/swfs-tool/` - the Rust crate described above.

@@ -16,7 +16,8 @@ checks = ["test"]
 workflow = "ci"
 command = ["ccid:run-declared-checks"]
 
-# The release is one static Linux binary (x86_64, musl: swfs-tool) plus SHA256SUMS, built only when a release is dispatched.
+# The release is one static Linux binary (x86_64, musl: swfs-tool), the SeaweedFS archive with our patches (linux amd64) and SHA256SUMS,
+# built only when a release is dispatched.
 [checks.release-build]
 kind = "commands"
 commands = [["bash", ".ci/release-build.sh"]]
@@ -28,3 +29,9 @@ kind = "binary"
 version = "tools/swfs-tool/Cargo.toml"
 platforms = ["linux-x86_64"]
 build = ["release-build"]
+
+# The release builds SeaweedFS (Go) beside swfs-tool: the job's runtime names the Go toolchain; the Rust one stays the runner's.
+[runtime]
+tools = ["go"]
+
+[toolchain]

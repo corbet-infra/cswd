@@ -1,0 +1,10 @@
+# The SeaweedFS build of a cswd release (.ci/release-build.sh reads this file): the upstream tag, its source archive, and the
+# patches of this directory that are applied to it, in this order. `version` and `patch_level` name the asset
+# (seaweedfs-cw-<version>-<patch_level>-linux-amd64.tar.gz) and `weed version`. To move to another upstream tag: change
+# `version`, `rev` and `source_sha256` (the sha256 of the archive at that address) together, rebase the patches, and release.
+version=4.51
+patch_level=cw2
+rev=153ab668c99731a6d29492bf6c61d0b4fa701101
+source_url=https://codeload.github.com/seaweedfs/seaweedfs/tar.gz/153ab668c99731a6d29492bf6c61d0b4fa701101
+source_sha256=3a04848df016a58148851cddf860e858b7f41e4123b92497b932630647613245
+patches="upload-slot-wait-bound volume-heartbeat-liveness"

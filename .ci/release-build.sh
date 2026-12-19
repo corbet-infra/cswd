@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The files of a cswd release, made by the release run (`ccid release build`; the tests ran on the commit):
+# The files of a cswd release, made by the release run (`cidr release build`; the tests ran on the commit):
 #   swfs-tool    one static x86_64 Linux binary (musl, linked by the toolchain's own rust-lld), named
 #                swfs-tool-v<version>-x86_64-unknown-linux-musl. The crate's TLS library (ring) compiles a little C, for which the
 #                build uses the machine's C compiler.
@@ -9,8 +9,8 @@
 #                version it needs and Go fetches that official toolchain itself (checked against the Go checksum database).
 # The version and the output directory come from the release run; promotion adds SHA256SUMS.
 set -euo pipefail
-: "${CCID_RELEASE_DIR:?run by ccid release build}"
-: "${CCID_RELEASE_VERSION:?run by ccid release build}"
+: "${CIDR_RELEASE_DIR:?run by cidr release build}"
+: "${CIDR_RELEASE_VERSION:?run by cidr release build}"
 target=x86_64-unknown-linux-musl
 root=$(git rev-parse --show-toplevel)
 work=$(mktemp -d)
@@ -33,11 +33,11 @@ export CC_x86_64_unknown_linux_musl="${CC_x86_64_unknown_linux_musl:-cc}"
 export CFLAGS_x86_64_unknown_linux_musl="-ffile-prefix-map=$work=/src -ffile-prefix-map=${cargo_home}=/cargo"
 cargo build --locked --release --target "$target"
 
-out="$CCID_RELEASE_DIR/swfs-tool-v${CCID_RELEASE_VERSION}-$target"
+out="$CIDR_RELEASE_DIR/swfs-tool-v${CIDR_RELEASE_VERSION}-$target"
 install -m 0755 "$CARGO_TARGET_DIR/$target/release/swfs-tool" "$out"
 # The release must be a static binary that runs anywhere, and it must answer with the released version.
 file -b "$out" | grep -q 'static' || { echo "swfs-tool is not statically linked: $(file -b "$out")" >&2; exit 1; }
-[ "$(env -i "$out" --version)" = "swfs-tool $CCID_RELEASE_VERSION" ] || { echo "swfs-tool --version does not name $CCID_RELEASE_VERSION" >&2; exit 1; }
+[ "$(env -i "$out" --version)" = "swfs-tool $CIDR_RELEASE_VERSION" ] || { echo "swfs-tool --version does not name $CIDR_RELEASE_VERSION" >&2; exit 1; }
 if grep -a -q -E "$work|$cargo_home|$sysroot" "$out"; then echo "a build path is left in the binary" >&2; exit 1; fi
 
 # --- SeaweedFS with our patches -------------------------------------------------------------------------------------------
@@ -67,7 +67,7 @@ chmod 0755 "$work/asset/weed"
 files=(LICENSE)
 for p in $patches; do files+=("$p.patch"); done
 files+=(weed)
-asset="$CCID_RELEASE_DIR/seaweedfs-cw-${version}-${patch_level}-linux-amd64.tar.gz"
+asset="$CIDR_RELEASE_DIR/seaweedfs-cw-${version}-${patch_level}-linux-amd64.tar.gz"
 tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner --format=gnu -C "$work/asset" -cf - "${files[@]}" | gzip -9 -n > "$asset"
 # The binary must be static, name the build it is, and carry no build path.
 weed="$work/asset/weed"

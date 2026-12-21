@@ -450,9 +450,9 @@ cargo build --release
 cargo test
 ```
 
-Run `tools/leak-scan.sh [PATTERNS_FILE]` before a push of this public repository. Without a patterns file only the
-built-in checks run (private-key blocks, sops/age material, and `gitleaks` when it is installed); the patterns file is
-kept outside the repository.
+Run `tools/leak-scan.sh PATTERNS_FILE` before a push of this public repository. It runs the published `leak-scan`
+of `corbet-forge/cidx` with a caller-supplied pattern file in `leakscan` syntax (`<kind> <regex>` per line, file kept
+outside this repository), and exits `2` without a patterns file. It no longer invokes `gitleaks` or built-in key greps.
 
 ## Releases
 

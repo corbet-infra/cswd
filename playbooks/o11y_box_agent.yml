@@ -1,9 +1,10 @@
 ---
 # The Collector and node_exporter on a cld box (Pulsed Media, no root; also `seed`, the kept box of group vcld, without the SeaweedFS jobs): two `systemd --user`
-# units at the runtime's defaults (no memory, CPU or priority limits: Yves 2026-11-22, charter D91), static binaries from the controller.
+# units at the runtime's defaults (no memory, CPU or priority limits: 2026-11-22, charter D91), static binaries from the controller.
 # NOT the cswd role on purpose: a role pin bump or any change under ansible/** triggers the rolling apply of the production cold tier (.forgejo/workflows/cld-roll.yml);
 # this playbook lives outside those paths and touches no SeaweedFS file or unit.
-#   ansible/run ansible-playbook corbet.cswd.o11y_box_agent -e target=cld-6 -e otelcol_bin=$(nix build --no-link --print-out-paths .#otelcol-agent)/bin/otelcol-corbet -e node_exporter_bin=/nix/store/..-node_exporter-static-../bin/node_exporter
+#   ansible/run ansible-playbook corbet.cswd.o11y_box_agent -e target=cld-6 -e o11y_relay_sops_file=/path/to/o11y-relay.yml -e otelcol_bin=$(nix build --no-link --print-out-paths .#otelcol-agent)/bin/otelcol-corbet -e node_exporter_bin=/nix/store/..-node_exporter-static-../bin/node_exporter
+#   (-e o11y_collector_catalog=/path/to/cld.json overrides the default <inventory_dir>/../../catalog/collectors/cld.json)
 #   (the agent build pkgs/otelcol-agent, 0.155.0-agent1: the generated config names components the older full build lacks; the play validates it first)
 #   -e agent_state=stopped  stops and disables both units (the stop condition of the trial).
 # Memory: the vendor caps the account as a whole at about 1250 MiB including page cache; the units set no bound of their own (their GOMEMLIMIT, GOMAXPROCS,
@@ -20,12 +21,13 @@
     # has no SeaweedFS jobs; gen-config.py refuses an empty port for a variant that needs one)
     swfs_master_port: "{{ seaweed_master_http_port | default('') }}"
     # node_exporter's collectors and device filters: generated with the Collector config (lib/collectors/cld.nix -> catalog/collectors/cld.json)
-    ne_args: "{{ lookup('pipe', 'python3 ' + playbook_dir + '/o11y-box-agent/gen-config.py --node-exporter-args ' + inventory_hostname) }}"
+    collector_catalog: "{{ o11y_collector_catalog | default(inventory_dir + '/../../catalog/collectors/cld.json') }}"
+    ne_args: "{{ lookup('pipe', 'python3 ' + ((playbook_dir + '/o11y-box-agent/gen-config.py') | quote) + ' --source ' + (collector_catalog | quote) + ' --node-exporter-args ' + (inventory_hostname | quote)) }}"
     # the unit files this run (re)writes; a --check run writes none, so systemd cannot see a unit that does not exist yet (a first install, seed):
     # the tasks below skip such a unit in check mode, the Units task's --diff shows it
     units_rewritten: "{{ units.results | default([]) | selectattr('changed') | map(attribute='item') | list }}"
     token_cmd: >-
-      sops --decrypt --extract '["device_tokens"]["{{ inventory_hostname }}"]' {{ lookup('env', 'HOME') }}/agents/knowledge/secrets/o11y-relay.yml
+      sops --decrypt --extract '["device_tokens"]["{{ inventory_hostname }}"]' {{ o11y_relay_sops_file | mandatory | quote }}
   tasks:
     - name: Learn the account
       ansible.builtin.setup:
@@ -54,7 +56,7 @@
 
     - name: Collector config
       ansible.builtin.copy:
-        content: "{{ lookup('pipe', 'python3 ' + playbook_dir + '/o11y-box-agent/gen-config.py ' + inventory_hostname + ' ' + (ne_port | string) + ' ' + ansible_facts['user_dir'] + ' ' + (swfs_master_port | string)) }}\n"
+        content: "{{ lookup('pipe', 'python3 ' + ((playbook_dir + '/o11y-box-agent/gen-config.py') | quote) + ' --source ' + (collector_catalog | quote) + ' ' + (inventory_hostname | quote) + ' ' + ((ne_port | string) | quote) + ' ' + (ansible_facts['user_dir'] | quote) + ((' ' + ((swfs_master_port | string) | quote)) if (swfs_master_port | string) else '')) }}\n"
         dest: "{{ agent_dir }}/config.json"
         mode: "0600"
       register: cfg

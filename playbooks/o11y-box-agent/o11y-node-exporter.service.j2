@@ -1,0 +1,14 @@
+[Unit]
+Description=node_exporter for the o11y Collector ({{ inventory_hostname }}); loopback only
+
+[Service]
+Type=simple
+# the collectors and filters: generated (lib/collectors/cld.nix, the fleet's collection policy), passed in as ne_args by the playbook
+ExecStart={{ agent_dir }}/bin/node_exporter --web.listen-address=127.0.0.1:{{ ne_port }} {{ ne_args }}
+Restart=on-failure
+RestartSec=10
+OOMScoreAdjust=500
+UMask=0077
+
+[Install]
+WantedBy=default.target

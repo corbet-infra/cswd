@@ -1,0 +1,14 @@
+[Unit]
+Description=o11y Collector ({{ inventory_hostname }}) to the relay
+After=o11y-node-exporter.service
+
+[Service]
+Type=simple
+ExecStart={{ agent_dir }}/bin/otelcol-corbet --config={{ agent_dir }}/config.json
+Restart=on-failure
+RestartSec=10
+OOMScoreAdjust=500
+UMask=0077
+
+[Install]
+WantedBy=default.target

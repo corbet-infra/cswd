@@ -251,12 +251,12 @@ mod tests {
 name = "cld"
 
 [box.box-0]
-ipv4 = "185.148.0.85"
-s3_port = 2965
+ipv4 = "192.0.2.85"
+s3_port = 9000
 
 [box.box-3]
-ipv4 = "185.148.1.75"
-s3_port = 29704
+ipv4 = "198.51.100.75"
+s3_port = 9001
 "#;
 
     #[test]
@@ -266,11 +266,11 @@ s3_port = 29704
         assert_eq!(
             boxes["box-0"],
             BoxInfo {
-                ipv4: "185.148.0.85".to_owned(),
-                s3_port: 2965,
+                ipv4: "192.0.2.85".to_owned(),
+                s3_port: 9000,
             }
         );
-        assert_eq!(boxes["box-3"].s3_port, 29704);
+        assert_eq!(boxes["box-3"].s3_port, 9001);
     }
 
     #[test]
@@ -310,9 +310,9 @@ s3_port = 29704
     fn eth0_ip_from_facts() {
         let json = r#"{"network": {"addresses": [
             {"cidr": "127.0.0.1/8", "dev": "lo"},
-            {"cidr": "185.148.0.85/26", "dev": "eth0"},
+            {"cidr": "192.0.2.85/26", "dev": "eth0"},
             {"cidr": "10.8.0.1/24", "dev": "tun0"}]}}"#;
-        assert_eq!(parse_eth0_ip(json).expect("parse"), "185.148.0.85");
+        assert_eq!(parse_eth0_ip(json).expect("parse"), "192.0.2.85");
     }
 
     #[test]
@@ -422,7 +422,7 @@ raft cluster has 7 voters
     #[test]
     fn real_cluster_ps_and_raft_ps_output_of_weed_4_51_cw2_is_healthy_7_7_7() {
         // The relevant lines of the real transcript of `cluster.ps` + `cluster.raft.ps` from box-0 on 2026-11-18 (weed 4.51-cw2): one Leader and six Voters make 7 servers.
-        let t = "* s3 servers 7\n  * 185.148.0.221:10710 (30GB 4.51 153ab668c997-cw2)\n* filers 7\n  * 185.148.1.21:7767.16949 (30GB 4.51 153ab668c997-cw2) 2026-11-18 03:19:43 +0000 UTC\n* filer 185.148.1.21:7767.16949 metadata sync time\n    185.148.0.241:34090.37906: 2026-11-18 05:56:48 +0000 UTC\n* volume servers 7\n  * 185.148.0.85:12270 (30GB)\nthe raft cluster has 7 servers\n  * 185.148.0.85:23955.9646 185.148.0.85:9646 (Leader)\n  * 185.148.1.75:29797.11535 185.148.1.75:11535 (Voter)\n";
+        let t = "* s3 servers 7\n  * 192.0.2.221:9000 (30GB 4.51 153ab668c997-cw2)\n* filers 7\n  * 198.51.100.21:8888.18888 (30GB 4.51 153ab668c997-cw2) 2026-11-18 03:19:43 +0000 UTC\n* filer 198.51.100.21:8888.18888 metadata sync time\n    192.0.2.241:8888.18888: 2026-11-18 05:56:48 +0000 UTC\n* volume servers 7\n  * 192.0.2.85:12270 (30GB)\nthe raft cluster has 7 servers\n  * 192.0.2.85:23955.9646 192.0.2.85:9646 (Leader)\n  * 198.51.100.75:29797.11535 198.51.100.75:11535 (Voter)\n";
         let st = parse_cluster_output(t);
         assert_eq!((st.filers, st.volume_servers, st.raft), (Some(7), Some(7), Some(7)));
         assert!(st.is_healthy(7));
